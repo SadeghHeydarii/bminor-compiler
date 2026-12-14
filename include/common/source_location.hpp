@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 namespace bminor {
 
@@ -23,6 +24,48 @@ struct SourceLocation {
             return toLineColString();
         }
         return filename + ":" + toLineColString();
+    }
+};
+
+// TODO(M1-LOC-01): Implement full line/column comparison helpers and SourceRange containment checks.
+/// Compares two SourceLocations by (line, column): returns <0 if lhs < rhs, 0 if equal, >0 otherwise.
+inline int compareLineCol(const SourceLocation& lhs, const SourceLocation& rhs) {
+    if (lhs.line != rhs.line) {
+        return lhs.line < rhs.line ? -1 : 1;
+    }
+    if (lhs.column != rhs.column) {
+        return lhs.column < rhs.column ? -1 : 1;
+    }
+    return 0;
+}
+
+inline bool operator==(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return lhs.filename == rhs.filename && lhs.line == rhs.line && lhs.column == rhs.column;
+}
+
+inline bool operator!=(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return !(lhs == rhs);
+}
+
+inline bool operator<(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return compareLineCol(lhs, rhs) < 0;
+}
+
+/// Inclusive 1-based [start, end] source span for AST nodes and lexical scopes.
+struct SourceRange {
+    SourceLocation start;
+    SourceLocation end;
+
+    bool isValid() const {
+        return start.line > 0 && end.line > 0 && compareLineCol(start, end) <= 0;
+    }
+
+    bool contains(std::size_t line, std::size_t column) const {
+        if (!isValid()) {
+            return false;
+        }
+        const SourceLocation probe{start.filename, line, column};
+        return compareLineCol(start, probe) <= 0 && compareLineCol(probe, end) <= 0;
     }
 };
 

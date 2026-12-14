@@ -1,0 +1,4 @@
+// TODO(M2-TEST-02): Add invalid B-Minor fixture covering strict type errors:
+// Type mismatch in assignment, arithmetic/logical/ordering/equality errors,
+// Wrong number of arguments, Type mismatch in function call, invalid array index,
+// Return type mismatch, and non-boolean if/for conditions.

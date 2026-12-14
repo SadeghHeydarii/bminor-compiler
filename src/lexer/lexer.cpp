@@ -102,6 +102,7 @@ SourceLocation Lexer::currentLocation() const {
 void Lexer::recordError(std::vector<Diagnostic>& diagnostics,
                         const SourceLocation& loc,
                         const std::string& message) {
+    // TODO(M1-DIAG-02): Record exact token/error span length and Phase 2 errorClass on all lexical diagnostics.
     diagnostics.push_back(Diagnostic{DiagnosticStage::Lexical, loc, message});
 }
 

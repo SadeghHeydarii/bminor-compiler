@@ -3,6 +3,7 @@
 
 #include "common/source_location.hpp"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,14 +28,28 @@ std::string atomicTypeToString(AtomicType type);
 class ASTNode {
 public:
     SourceLocation location;
+    /// End position of this node in source code (populated in Phase 2 for scope/hover spans).
+    mutable SourceLocation endLocation;
+    /// Byte/character length of the primary diagnostic span for this node.
+    mutable std::size_t spanLength = 1;
     /// Reserved for type information populated during Semantic Analysis; empty in Phase 1.
-    std::optional<std::string> typeAnnotation;
+    mutable std::optional<std::string> typeAnnotation;
 
     explicit ASTNode(SourceLocation loc) : location(std::move(loc)) {}
     virtual ~ASTNode() = default;
 
     ASTNode(const ASTNode&) = delete;
     ASTNode& operator=(const ASTNode&) = delete;
+
+    // TODO(M1-AST-01): Populate endLocation and spanLength across AST builders in Parser.
+    void setSpan(SourceLocation endLoc, std::size_t len = 1) const {
+        endLocation = std::move(endLoc);
+        spanLength = len > 0 ? len : 1;
+    }
+
+    void setTypeAnnotation(std::string annotation) const {
+        typeAnnotation = std::move(annotation);
+    }
 
     virtual void accept(ASTVisitor& visitor) const = 0;
 };

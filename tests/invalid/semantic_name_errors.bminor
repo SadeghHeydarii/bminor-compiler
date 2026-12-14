@@ -1,0 +1,4 @@
+// TODO(M1-TEST-03): Add invalid B-Minor fixture covering:
+// Undefined symbol, Duplicate declaration, Prototype mismatch,
+// Illegal forward variable reference, Shadowing (Warning), Use before initialization (Warning),
+// and Unused variable (Info).

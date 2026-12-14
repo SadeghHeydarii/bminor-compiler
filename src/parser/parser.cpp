@@ -130,6 +130,8 @@ void Parser::reportError(const SourceLocation& loc, const std::string& message) 
     if (panicMode_) {
         return;
     }
+    // TODO(M1-DIAG-03): Record offending token length and Phase 2 errorClass ("Unexpected token", "Missing closing delimiter").
+    // TODO(M1-AST-02): Populate ASTNode::endLocation and ASTNode::spanLength on declarations, blocks, statements, and expressions.
     diagnostics_.push_back(Diagnostic{DiagnosticStage::Syntactic, loc, message});
     panicMode_ = true;
 }

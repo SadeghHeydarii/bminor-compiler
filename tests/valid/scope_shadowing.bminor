@@ -1,0 +1,2 @@
+// TODO(M1-TEST-03): Add valid B-Minor program demonstrating nested lexical scopes and shadowing
+// (matching Page 5 Example 3: global x, function-scope x, nested if-block lookup).

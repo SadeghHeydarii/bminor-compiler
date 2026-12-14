@@ -1,0 +1,3 @@
+// TODO(M2-TEST-02): Add valid B-Minor program covering strict types:
+// integer, boolean, char, string, void, arithmetic/logical/comparison/equality ops,
+// multidimensional arrays, unsized array parameters, and matching return statements.
