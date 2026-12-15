@@ -1,4 +1,48 @@
-// TODO(M1-TEST-03): Add invalid B-Minor fixture covering:
-// Undefined symbol, Duplicate declaration, Prototype mismatch,
-// Illegal forward variable reference, Shadowing (Warning), Use before initialization (Warning),
-// and Unused variable (Info).
+// Illegal forward variable reference in global initializer & duplicate global
+badInit: integer = laterGlobal + 1;
+laterGlobal: integer = 10;
+dupGlobal: integer = 1;
+dupGlobal: boolean = true;
+
+// Prototype vs definition mismatch + duplicate parameter names + duplicate definition
+calc: function integer (a: integer, b: integer);
+calc: function integer (a: integer) = {
+    return a;
+}
+
+dupParamsFn: function integer (k: integer, k: integer) = {
+    return k;
+}
+
+redefFn: function integer () = {
+    return 0;
+}
+redefFn: function integer () = {
+    return 1;
+}
+
+// Undefined symbols, same-scope duplicates, shadowing warning, use before init, unused var, recovery
+main: function integer (p: integer) = {
+    p: integer = 5;
+    dupLocal: integer = 1;
+    dupLocal: integer = 2;
+    laterGlobal: integer = 99;
+    uninitVar: integer;
+    condUninit: integer;
+    writeOnlyVar: integer;
+    unusedVar: integer = 7;
+    selfRef: integer = selfRef + 1;
+
+    if (p > 0) {
+        condUninit = 10;
+    }
+
+    writeOnlyVar = 123;
+    missingFn(1, 2);
+    return uninitVar + condUninit + unknownSym + laterGlobal + dupLocal;
+}
+
+trailingValid: function integer () = {
+    ok: integer = dupParamsFn(1, 2) + redefFn();
+    return ok;
+}

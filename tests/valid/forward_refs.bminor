@@ -1,2 +1,17 @@
-// TODO(M1-TEST-03): Add valid B-Minor program demonstrating two-pass forward function calls
-// via prototypes (matching Page 4 example: global var, prototype before and after main, matching definition).
+g: integer = 10;
+square: function integer (n: integer);
+
+main: function integer () = {
+    x: integer = g;
+    y: integer = square(x);
+    return sum(x, y);
+}
+
+sum: function integer (a: integer, b: integer);
+sum: function integer (a: integer, b: integer) = {
+    return a + b;
+}
+
+square: function integer (n: integer) = {
+    return n * n;
+}
