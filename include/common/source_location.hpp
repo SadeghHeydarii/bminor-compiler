@@ -27,7 +27,6 @@ struct SourceLocation {
     }
 };
 
-// TODO(M1-LOC-01): Implement full line/column comparison helpers and SourceRange containment checks.
 /// Compares two SourceLocations by (line, column): returns <0 if lhs < rhs, 0 if equal, >0 otherwise.
 inline int compareLineCol(const SourceLocation& lhs, const SourceLocation& rhs) {
     if (lhs.line != rhs.line) {
@@ -51,6 +50,18 @@ inline bool operator<(const SourceLocation& lhs, const SourceLocation& rhs) {
     return compareLineCol(lhs, rhs) < 0;
 }
 
+inline bool operator<=(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return compareLineCol(lhs, rhs) <= 0;
+}
+
+inline bool operator>(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return compareLineCol(lhs, rhs) > 0;
+}
+
+inline bool operator>=(const SourceLocation& lhs, const SourceLocation& rhs) {
+    return compareLineCol(lhs, rhs) >= 0;
+}
+
 /// Inclusive 1-based [start, end] source span for AST nodes and lexical scopes.
 struct SourceRange {
     SourceLocation start;
@@ -66,6 +77,10 @@ struct SourceRange {
         }
         const SourceLocation probe{start.filename, line, column};
         return compareLineCol(start, probe) <= 0 && compareLineCol(probe, end) <= 0;
+    }
+
+    bool contains(const SourceLocation& cursor) const {
+        return contains(cursor.line, cursor.column);
     }
 };
 

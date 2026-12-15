@@ -52,6 +52,8 @@ private:
 
     static void recordError(std::vector<Diagnostic>& diagnostics,
                             const SourceLocation& loc,
+                            const std::string& errorClass,
+                            std::size_t length,
                             const std::string& message);
 };
 

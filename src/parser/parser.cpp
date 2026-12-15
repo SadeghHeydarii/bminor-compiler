@@ -76,7 +76,11 @@ ParseResult Parser::parse() {
         panicMode_ = false;
     }
 
-    result.program = std::make_unique<ProgramNode>(programLoc, std::move(decls));
+    auto prog = std::make_unique<ProgramNode>(programLoc, std::move(decls));
+    if (!tokens_.empty()) {
+        assignNodeSpan(*prog, programLoc, tokens_.back());
+    }
+    result.program = std::move(prog);
     result.diagnostics = std::move(diagnostics_);
     return result;
 }
@@ -126,13 +130,38 @@ std::string Parser::describeGotToken(const Token& token) {
     return "'" + token.lexeme + "'";
 }
 
-void Parser::reportError(const SourceLocation& loc, const std::string& message) {
+void Parser::assignNodeSpan(ASTNode& node, const SourceLocation& startLoc, const Token& endTok) {
+    SourceLocation endLoc = startLoc;
+    std::size_t spanLen = 1;
+    if (compareLineCol(endTok.location, startLoc) >= 0) {
+        const std::size_t tokLen = endTok.length > 0 ? endTok.length : 1;
+        const std::size_t endCol =
+            (endTok.type == TokenType::END_OF_FILE)
+                ? endTok.location.column
+                : (endTok.location.column + tokLen - 1);
+        endLoc = SourceLocation{endTok.location.filename, endTok.location.line, endCol};
+        if (endLoc.line == startLoc.line && endCol >= startLoc.column) {
+            spanLen = endCol - startLoc.column + 1;
+        } else if (endTok.length > 0) {
+            spanLen = endTok.length;
+        }
+    }
+    node.setSpan(std::move(endLoc), spanLen);
+}
+
+void Parser::reportError(const SourceLocation& loc,
+                         const std::string& message,
+                         const std::string& errorClass,
+                         std::size_t length) {
     if (panicMode_) {
         return;
     }
-    // TODO(M1-DIAG-03): Record offending token length and Phase 2 errorClass ("Unexpected token", "Missing closing delimiter").
-    // TODO(M1-AST-02): Populate ASTNode::endLocation and ASTNode::spanLength on declarations, blocks, statements, and expressions.
-    diagnostics_.push_back(Diagnostic{DiagnosticStage::Syntactic, loc, message});
+    diagnostics_.emplace_back(DiagnosticStage::Syntactic,
+                              loc,
+                              message,
+                              DiagnosticSeverity::Error,
+                              errorClass,
+                              length > 0 ? length : 1);
     panicMode_ = true;
 }
 
@@ -141,7 +170,13 @@ bool Parser::expect(TokenType expected, const std::string& expectedDesc) {
         return true;
     }
     const Token& tok = peek();
-    reportError(tok.location, "expected " + expectedDesc + ", got " + describeGotToken(tok));
+    const bool isClosingDelim =
+        (expected == TokenType::RPAREN ||
+         expected == TokenType::RBRACKET ||
+         expected == TokenType::RBRACE);
+    const std::string errClass = isClosingDelim ? "Missing closing delimiter" : "Unexpected token";
+    const std::size_t len = tok.length > 0 ? tok.length : 1;
+    reportError(tok.location, "expected " + expectedDesc + ", got " + describeGotToken(tok), errClass, len);
     return false;
 }
 
@@ -150,13 +185,14 @@ bool Parser::expectClosingParenBeforeBlockOrStmt() {
         return true;
     }
     const Token& tok = peek();
+    const std::size_t len = tok.length > 0 ? tok.length : 1;
     if (tok.type == TokenType::LBRACE) {
-        reportError(tok.location, "missing ')' before '{'");
+        reportError(tok.location, "missing ')' before '{'", "Missing closing delimiter", len);
         // Clear panic mode right before '{' so the following block body is parsed intact.
         panicMode_ = false;
         return false;
     }
-    reportError(tok.location, "expected ')', got " + describeGotToken(tok));
+    reportError(tok.location, "expected ')', got " + describeGotToken(tok), "Missing closing delimiter", len);
     syncUntilClosingParenOrStmt();
     return false;
 }
@@ -167,7 +203,8 @@ bool Parser::expectStmtEnd() {
         return true;
     }
     const Token& tok = peek();
-    reportError(tok.location, "expected ';', got " + describeGotToken(tok));
+    const std::size_t len = tok.length > 0 ? tok.length : 1;
+    reportError(tok.location, "expected ';', got " + describeGotToken(tok), "Unexpected token", len);
     synchronizeStmt();
     return false;
 }
@@ -263,7 +300,10 @@ void Parser::synchronizeDecl() {
 std::unique_ptr<DeclNode> Parser::parseDeclaration() {
     if (!check(TokenType::IDENT)) {
         const Token& tok = peek();
-        reportError(tok.location, "expected declaration, got " + describeGotToken(tok));
+        reportError(tok.location,
+                    "expected declaration, got " + describeGotToken(tok),
+                    "Unexpected token",
+                    tok.length > 0 ? tok.length : 1);
         synchronizeDecl();
         return nullptr;
     }
@@ -296,11 +336,12 @@ std::unique_ptr<FuncDecl> Parser::parseFunctionTail(const Token& nameTok) {
 
     if (!match(TokenType::RPAREN)) {
         const Token& tok = peek();
+        const std::size_t len = tok.length > 0 ? tok.length : 1;
         if (tok.type == TokenType::LBRACE) {
-            reportError(tok.location, "missing ')' before '{'");
+            reportError(tok.location, "missing ')' before '{'", "Missing closing delimiter", len);
             panicMode_ = false;
         } else {
-            reportError(tok.location, "expected ')', got " + describeGotToken(tok));
+            reportError(tok.location, "expected ')', got " + describeGotToken(tok), "Missing closing delimiter", len);
             while (!isAtEnd() && !check(TokenType::RPAREN) && !check(TokenType::OP_ASSIGN) &&
                    !check(TokenType::SEMI) && !check(TokenType::LBRACE)) {
                 advance();
@@ -316,7 +357,10 @@ std::unique_ptr<FuncDecl> Parser::parseFunctionTail(const Token& nameTok) {
             body = parseBlock();
         } else {
             const Token& tok = peek();
-            reportError(tok.location, "expected '{', got " + describeGotToken(tok));
+            reportError(tok.location,
+                        "expected '{', got " + describeGotToken(tok),
+                        "Unexpected token",
+                        tok.length > 0 ? tok.length : 1);
             synchronizeDecl();
         }
     } else if (match(TokenType::SEMI)) {
@@ -324,17 +368,29 @@ std::unique_ptr<FuncDecl> Parser::parseFunctionTail(const Token& nameTok) {
     } else if (check(TokenType::LBRACE)) {
         // Recover cleanly when '=' was omitted before function body '{ ... }'
         const Token& tok = peek();
-        reportError(tok.location, "expected '=' or ';' before '{'");
+        reportError(tok.location,
+                    "expected '=' or ';' before '{'",
+                    "Unexpected token",
+                    tok.length > 0 ? tok.length : 1);
         panicMode_ = false;
         body = parseBlock();
     } else {
         const Token& tok = peek();
-        reportError(tok.location, "expected '=' or ';', got " + describeGotToken(tok));
+        reportError(tok.location,
+                    "expected '=' or ';', got " + describeGotToken(tok),
+                    "Unexpected token",
+                    tok.length > 0 ? tok.length : 1);
         synchronizeDecl();
     }
 
-    return std::make_unique<FuncDecl>(nameTok.location, nameTok.lexeme, nameTok.location,
-                                      std::move(retType), std::move(params), std::move(body));
+    auto fn = std::make_unique<FuncDecl>(nameTok.location, nameTok.lexeme, nameTok.location,
+                                         std::move(retType), std::move(params), std::move(body));
+    if (fn->body) {
+        fn->setSpan(fn->body->endLocation, nameTok.length > 0 ? nameTok.length : 1);
+    } else {
+        assignNodeSpan(*fn, nameTok.location, previous());
+    }
+    return fn;
 }
 
 std::unique_ptr<VarDecl> Parser::parseVarTail(const Token& nameTok, bool isGlobal) {
@@ -348,7 +404,10 @@ std::unique_ptr<VarDecl> Parser::parseVarTail(const Token& nameTok, bool isGloba
     if (isGlobal) {
         if (!match(TokenType::SEMI)) {
             const Token& tok = peek();
-            reportError(tok.location, "expected ';', got " + describeGotToken(tok));
+            reportError(tok.location,
+                        "expected ';', got " + describeGotToken(tok),
+                        "Unexpected token",
+                        tok.length > 0 ? tok.length : 1);
             synchronizeDecl();
         } else {
             panicMode_ = false;
@@ -357,8 +416,10 @@ std::unique_ptr<VarDecl> Parser::parseVarTail(const Token& nameTok, bool isGloba
         expectStmtEnd();
     }
 
-    return std::make_unique<VarDecl>(nameTok.location, nameTok.lexeme, nameTok.location,
-                                     std::move(varType), std::move(init), isGlobal);
+    auto decl = std::make_unique<VarDecl>(nameTok.location, nameTok.lexeme, nameTok.location,
+                                          std::move(varType), std::move(init), isGlobal);
+    assignNodeSpan(*decl, nameTok.location, previous());
+    return decl;
 }
 
 std::vector<std::unique_ptr<ParamNode>> Parser::parseParamList() {
@@ -381,7 +442,10 @@ std::vector<std::unique_ptr<ParamNode>> Parser::parseParamList() {
 std::unique_ptr<ParamNode> Parser::parseParam() {
     if (!check(TokenType::IDENT)) {
         const Token& tok = peek();
-        reportError(tok.location, "expected parameter name, got " + describeGotToken(tok));
+        reportError(tok.location,
+                    "expected parameter name, got " + describeGotToken(tok),
+                    "Unexpected token",
+                    tok.length > 0 ? tok.length : 1);
         return nullptr;
     }
     const Token nameTok = advance();
@@ -389,14 +453,18 @@ std::unique_ptr<ParamNode> Parser::parseParam() {
         return nullptr;
     }
     auto type = parseType();
-    return std::make_unique<ParamNode>(nameTok.location, nameTok.lexeme, nameTok.location,
-                                       std::move(type));
+    auto param = std::make_unique<ParamNode>(nameTok.location, nameTok.lexeme, nameTok.location,
+                                             std::move(type));
+    assignNodeSpan(*param, nameTok.location, previous());
+    return param;
 }
 
 std::unique_ptr<TypeNode> Parser::parseReturnType() {
     if (check(TokenType::KW_VOID)) {
         const Token tok = advance();
-        return std::make_unique<VoidTypeNode>(tok.location);
+        auto node = std::make_unique<VoidTypeNode>(tok.location);
+        assignNodeSpan(*node, tok.location, tok);
+        return node;
     }
     return parseType();
 }
@@ -404,22 +472,37 @@ std::unique_ptr<TypeNode> Parser::parseReturnType() {
 std::unique_ptr<TypeNode> Parser::parseType() {
     const Token& tok = peek();
     switch (tok.type) {
-        case TokenType::KW_INTEGER:
-            advance();
-            return std::make_unique<AtomicTypeNode>(tok.location, AtomicType::Integer);
-        case TokenType::KW_BOOLEAN:
-            advance();
-            return std::make_unique<AtomicTypeNode>(tok.location, AtomicType::Boolean);
-        case TokenType::KW_CHAR:
-            advance();
-            return std::make_unique<AtomicTypeNode>(tok.location, AtomicType::Char);
-        case TokenType::KW_STRING:
-            advance();
-            return std::make_unique<AtomicTypeNode>(tok.location, AtomicType::String);
+        case TokenType::KW_INTEGER: {
+            const Token t = advance();
+            auto node = std::make_unique<AtomicTypeNode>(t.location, AtomicType::Integer);
+            assignNodeSpan(*node, t.location, t);
+            return node;
+        }
+        case TokenType::KW_BOOLEAN: {
+            const Token t = advance();
+            auto node = std::make_unique<AtomicTypeNode>(t.location, AtomicType::Boolean);
+            assignNodeSpan(*node, t.location, t);
+            return node;
+        }
+        case TokenType::KW_CHAR: {
+            const Token t = advance();
+            auto node = std::make_unique<AtomicTypeNode>(t.location, AtomicType::Char);
+            assignNodeSpan(*node, t.location, t);
+            return node;
+        }
+        case TokenType::KW_STRING: {
+            const Token t = advance();
+            auto node = std::make_unique<AtomicTypeNode>(t.location, AtomicType::String);
+            assignNodeSpan(*node, t.location, t);
+            return node;
+        }
         case TokenType::KW_ARRAY:
             return parseArrayType();
         default:
-            reportError(tok.location, "expected type name, got " + describeGotToken(tok));
+            reportError(tok.location,
+                        "expected type name, got " + describeGotToken(tok),
+                        "Unexpected token",
+                        tok.length > 0 ? tok.length : 1);
             return nullptr;
     }
 }
@@ -435,7 +518,9 @@ std::unique_ptr<TypeNode> Parser::parseArrayType() {
     expect(TokenType::RBRACKET, "']'");
 
     auto elemType = parseType();
-    return std::make_unique<ArrayTypeNode>(arrTok.location, std::move(size), std::move(elemType));
+    auto node = std::make_unique<ArrayTypeNode>(arrTok.location, std::move(size), std::move(elemType));
+    assignNodeSpan(*node, arrTok.location, previous());
+    return node;
 }
 
 std::unique_ptr<InitializerNode> Parser::parseInitializer() {
@@ -449,11 +534,16 @@ std::unique_ptr<InitializerNode> Parser::parseInitializer() {
             }
         }
         expect(TokenType::RBRACE, "'}'");
-        return std::make_unique<ArrayInitializer>(braceLoc, std::move(elements));
+        auto init = std::make_unique<ArrayInitializer>(braceLoc, std::move(elements));
+        assignNodeSpan(*init, braceLoc, previous());
+        return init;
     }
 
     auto expr = parseExpr();
-    return std::make_unique<ExprInitializer>(expr->location, std::move(expr));
+    const SourceLocation loc = expr->location;
+    auto init = std::make_unique<ExprInitializer>(loc, std::move(expr));
+    assignNodeSpan(*init, loc, previous());
+    return init;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,8 +553,10 @@ std::unique_ptr<InitializerNode> Parser::parseInitializer() {
 std::unique_ptr<BlockStmt> Parser::parseBlock() {
     const Token lbraceTok = peek();
     if (!expect(TokenType::LBRACE, "'{'")) {
-        return std::make_unique<BlockStmt>(lbraceTok.location,
-                                           std::vector<std::unique_ptr<StmtNode>>{});
+        auto emptyBlock = std::make_unique<BlockStmt>(lbraceTok.location,
+                                                      std::vector<std::unique_ptr<StmtNode>>{});
+        assignNodeSpan(*emptyBlock, lbraceTok.location, lbraceTok);
+        return emptyBlock;
     }
 
     std::vector<std::unique_ptr<StmtNode>> stmts;
@@ -480,8 +572,15 @@ std::unique_ptr<BlockStmt> Parser::parseBlock() {
         panicMode_ = false;
     }
 
-    expect(TokenType::RBRACE, "'}'");
-    return std::make_unique<BlockStmt>(lbraceTok.location, std::move(stmts));
+    const bool closed = expect(TokenType::RBRACE, "'}'");
+    auto block = std::make_unique<BlockStmt>(lbraceTok.location, std::move(stmts));
+    if (closed) {
+        assignNodeSpan(*block, lbraceTok.location, previous());
+    } else {
+        // Unclosed block (e.g., incomplete code during completion) spans through EOF.
+        assignNodeSpan(*block, lbraceTok.location, peek());
+    }
+    return block;
 }
 
 std::unique_ptr<StmtNode> Parser::parseStmt() {
@@ -514,8 +613,10 @@ std::unique_ptr<StmtNode> Parser::parseIfStmt() {
         elseBranch = parseStmt();
     }
 
-    return std::make_unique<IfStmt>(ifTok.location, std::move(cond),
-                                    std::move(thenBranch), std::move(elseBranch));
+    auto stmt = std::make_unique<IfStmt>(ifTok.location, std::move(cond),
+                                         std::move(thenBranch), std::move(elseBranch));
+    assignNodeSpan(*stmt, ifTok.location, previous());
+    return stmt;
 }
 
 std::unique_ptr<StmtNode> Parser::parseForStmt() {
@@ -555,8 +656,10 @@ std::unique_ptr<StmtNode> Parser::parseForStmt() {
     expectClosingParenBeforeBlockOrStmt();
 
     auto body = parseStmt();
-    return std::make_unique<ForStmt>(forTok.location, std::move(init), std::move(cond),
-                                     std::move(update), std::move(body));
+    auto stmt = std::make_unique<ForStmt>(forTok.location, std::move(init), std::move(cond),
+                                          std::move(update), std::move(body));
+    assignNodeSpan(*stmt, forTok.location, previous());
+    return stmt;
 }
 
 std::unique_ptr<StmtNode> Parser::parseReturnStmt() {
@@ -566,7 +669,9 @@ std::unique_ptr<StmtNode> Parser::parseReturnStmt() {
         value = parseExpr();
     }
     expectStmtEnd();
-    return std::make_unique<ReturnStmt>(retTok.location, std::move(value));
+    auto stmt = std::make_unique<ReturnStmt>(retTok.location, std::move(value));
+    assignNodeSpan(*stmt, retTok.location, previous());
+    return stmt;
 }
 
 std::unique_ptr<StmtNode> Parser::parsePrintStmt() {
@@ -576,7 +681,9 @@ std::unique_ptr<StmtNode> Parser::parsePrintStmt() {
         exprs = parseExprList();
     }
     expectStmtEnd();
-    return std::make_unique<PrintStmt>(printTok.location, std::move(exprs));
+    auto stmt = std::make_unique<PrintStmt>(printTok.location, std::move(exprs));
+    assignNodeSpan(*stmt, printTok.location, previous());
+    return stmt;
 }
 
 std::unique_ptr<StmtNode> Parser::parseLocalVarDeclStmt() {
@@ -584,16 +691,22 @@ std::unique_ptr<StmtNode> Parser::parseLocalVarDeclStmt() {
     expect(TokenType::COLON, "':'");
     auto decl = parseVarTail(nameTok, /*isGlobal=*/false);
     const SourceLocation loc = decl->location;
-    return std::make_unique<VarDeclStmt>(loc, std::move(decl));
+    const SourceLocation endLoc = decl->endLocation;
+    const std::size_t spanLen = decl->spanLength;
+    auto stmt = std::make_unique<VarDeclStmt>(loc, std::move(decl));
+    stmt->setSpan(endLoc, spanLen);
+    return stmt;
 }
 
 std::unique_ptr<StmtNode> Parser::parseExprStmt() {
     const SourceLocation startLoc = peek().location;
     if (match(TokenType::SEMI)) {
         // Unexpected stray semicolon as statement
-        reportError(startLoc, "expected statement, got ';'");
+        reportError(startLoc, "expected statement, got ';'", "Unexpected token", 1);
         panicMode_ = false;
-        return std::make_unique<ErrorStmt>(startLoc);
+        auto errStmt = std::make_unique<ErrorStmt>(startLoc);
+        errStmt->setSpan(startLoc, 1);
+        return errStmt;
     }
 
     auto expr = parseExpr();
@@ -601,9 +714,14 @@ std::unique_ptr<StmtNode> Parser::parseExprStmt() {
     expectStmtEnd();
 
     if (hadError && dynamic_cast<const ErrorExpr*>(expr.get()) != nullptr) {
-        return std::make_unique<ErrorStmt>(startLoc);
+        auto errStmt = std::make_unique<ErrorStmt>(startLoc);
+        assignNodeSpan(*errStmt, startLoc, previous());
+        return errStmt;
     }
-    return std::make_unique<ExprStmt>(expr->location, std::move(expr));
+    const SourceLocation loc = expr->location;
+    auto stmt = std::make_unique<ExprStmt>(loc, std::move(expr));
+    assignNodeSpan(*stmt, loc, previous());
+    return stmt;
 }
 
 // ---------------------------------------------------------------------------
@@ -639,6 +757,7 @@ std::unique_ptr<ExprNode> Parser::parseBinaryLeft(NextLevelFn nextLevel,
         auto rhs = (this->*nextLevel)();
         const SourceLocation loc = expr->location;
         expr = std::make_unique<BinaryExpr>(loc, opTok.lexeme, std::move(expr), std::move(rhs));
+        assignNodeSpan(*expr, loc, previous());
     }
     return expr;
 }
@@ -652,7 +771,9 @@ std::unique_ptr<ExprNode> Parser::parseAssign() {
     if (match(TokenType::OP_ASSIGN)) {
         auto rhs = parseAssign();
         const SourceLocation loc = lhs->location;
-        return std::make_unique<AssignExpr>(loc, std::move(lhs), std::move(rhs));
+        auto node = std::make_unique<AssignExpr>(loc, std::move(lhs), std::move(rhs));
+        assignNodeSpan(*node, loc, previous());
+        return node;
     }
     return lhs;
 }
@@ -690,7 +811,9 @@ std::unique_ptr<ExprNode> Parser::parsePower() {
     if (match(TokenType::OP_CARET)) {
         auto exponent = parsePower();
         const SourceLocation loc = base->location;
-        return std::make_unique<BinaryExpr>(loc, "^", std::move(base), std::move(exponent));
+        auto node = std::make_unique<BinaryExpr>(loc, "^", std::move(base), std::move(exponent));
+        assignNodeSpan(*node, loc, previous());
+        return node;
     }
     return base;
 }
@@ -699,7 +822,9 @@ std::unique_ptr<ExprNode> Parser::parseUnary() {
     if (check(TokenType::OP_MINUS) || check(TokenType::OP_NOT)) {
         const Token opTok = advance();
         auto operand = parseUnary();
-        return std::make_unique<UnaryExpr>(opTok.location, opTok.lexeme, std::move(operand));
+        auto node = std::make_unique<UnaryExpr>(opTok.location, opTok.lexeme, std::move(operand));
+        assignNodeSpan(*node, opTok.location, previous());
+        return node;
     }
     return parsePostfix();
 }
@@ -713,6 +838,7 @@ std::unique_ptr<ExprNode> Parser::parsePostfix() {
             expect(TokenType::RBRACKET, "']'");
             const SourceLocation loc = expr->location;
             expr = std::make_unique<ArrayIndexExpr>(loc, std::move(expr), std::move(index));
+            assignNodeSpan(*expr, loc, previous());
         } else if (match(TokenType::LPAREN)) {
             std::vector<std::unique_ptr<ExprNode>> args;
             if (!check(TokenType::RPAREN) && !check(TokenType::SEMI) && !isAtEnd()) {
@@ -721,10 +847,12 @@ std::unique_ptr<ExprNode> Parser::parsePostfix() {
             expect(TokenType::RPAREN, "')'");
             const SourceLocation loc = expr->location;
             expr = std::make_unique<CallExpr>(loc, std::move(expr), std::move(args));
+            assignNodeSpan(*expr, loc, previous());
         } else if (check(TokenType::OP_INC) || check(TokenType::OP_DEC)) {
             const Token opTok = advance();
             const SourceLocation loc = expr->location;
             expr = std::make_unique<PostfixExpr>(loc, opTok.lexeme, std::move(expr));
+            assignNodeSpan(*expr, loc, opTok);
         } else {
             break;
         }
@@ -739,13 +867,17 @@ std::unique_ptr<ExprNode> Parser::parsePrimary() {
     switch (tok.type) {
         case TokenType::IDENT: {
             const Token identTok = advance();
-            return std::make_unique<IdentifierExpr>(identTok.location, identTok.lexeme);
+            auto node = std::make_unique<IdentifierExpr>(identTok.location, identTok.lexeme);
+            assignNodeSpan(*node, identTok.location, identTok);
+            return node;
         }
         case TokenType::INT_LITERAL:
             return buildIntLiteral(advance());
         case TokenType::BOOL_LITERAL: {
             const Token boolTok = advance();
-            return std::make_unique<BoolLiteralExpr>(boolTok.location, boolTok.lexeme == "true");
+            auto node = std::make_unique<BoolLiteralExpr>(boolTok.location, boolTok.lexeme == "true");
+            assignNodeSpan(*node, boolTok.location, boolTok);
+            return node;
         }
         case TokenType::CHAR_LITERAL:
             return buildCharLiteral(advance());
@@ -757,9 +889,16 @@ std::unique_ptr<ExprNode> Parser::parsePrimary() {
             expect(TokenType::RPAREN, "')'");
             return inner;
         }
-        default:
-            reportError(tok.location, "expected expression, got " + describeGotToken(tok));
-            return std::make_unique<ErrorExpr>(tok.location);
+        default: {
+            const std::size_t len = tok.length > 0 ? tok.length : 1;
+            reportError(tok.location,
+                        "expected expression, got " + describeGotToken(tok),
+                        "Unexpected token",
+                        len);
+            auto err = std::make_unique<ErrorExpr>(tok.location);
+            err->setSpan(tok.location, len);
+            return err;
+        }
     }
 }
 
@@ -778,17 +917,23 @@ std::unique_ptr<ExprNode> Parser::buildIntLiteral(const Token& tok) {
     } catch (const std::invalid_argument&) {
         overflowed = true;
     }
-    return std::make_unique<IntLiteralExpr>(tok.location, tok.lexeme, val, overflowed);
+    auto node = std::make_unique<IntLiteralExpr>(tok.location, tok.lexeme, val, overflowed);
+    assignNodeSpan(*node, tok.location, tok);
+    return node;
 }
 
 std::unique_ptr<ExprNode> Parser::buildCharLiteral(const Token& tok) {
     const std::string unescaped = unescapeContent(tok.lexeme);
     const char ch = unescaped.empty() ? '\0' : unescaped.front();
-    return std::make_unique<CharLiteralExpr>(tok.location, tok.lexeme, ch);
+    auto node = std::make_unique<CharLiteralExpr>(tok.location, tok.lexeme, ch);
+    assignNodeSpan(*node, tok.location, tok);
+    return node;
 }
 
 std::unique_ptr<ExprNode> Parser::buildStringLiteral(const Token& tok) {
-    return std::make_unique<StringLiteralExpr>(tok.location, tok.lexeme, unescapeContent(tok.lexeme));
+    auto node = std::make_unique<StringLiteralExpr>(tok.location, tok.lexeme, unescapeContent(tok.lexeme));
+    assignNodeSpan(*node, tok.location, tok);
+    return node;
 }
 
 } // namespace bminor

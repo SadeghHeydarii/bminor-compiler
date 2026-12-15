@@ -1,11 +1,50 @@
 #include "common/diagnostic.hpp"
 
+#include <cstdio>
 #include <sstream>
 
 namespace bminor {
 
+namespace {
+
+std::string escapeJsonString(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (const unsigned char ch : input) {
+        switch (ch) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    char buf[7];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(ch));
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::string defaultErrorClassForStage(DiagnosticStage stage) {
+    switch (stage) {
+        case DiagnosticStage::Lexical:   return "Lexical error";
+        case DiagnosticStage::Syntactic: return "Unexpected token";
+        case DiagnosticStage::Semantic:  return "Semantic error";
+    }
+    return "Error";
+}
+
+} // namespace
+
 std::string diagnosticStageToString(DiagnosticStage stage) {
-    // TODO(M1-DIAG-01): Ensure stage names match Phase 2 diagnostic schema ("Lexer", "Parser", "Semantic").
     switch (stage) {
         case DiagnosticStage::Lexical:   return "Lexer";
         case DiagnosticStage::Syntactic: return "Parser";
@@ -15,7 +54,6 @@ std::string diagnosticStageToString(DiagnosticStage stage) {
 }
 
 std::string diagnosticSeverityToString(DiagnosticSeverity severity) {
-    // TODO(M1-DIAG-01): Verify canonical severity strings ("Error", "Warning", "Info").
     switch (severity) {
         case DiagnosticSeverity::Error:   return "Error";
         case DiagnosticSeverity::Warning: return "Warning";
@@ -31,26 +69,48 @@ std::string Diagnostic::toString() const {
     if (stage == DiagnosticStage::Syntactic) {
         return "Syntax error at " + location.toString() + ": " + message;
     }
-    // TODO(M1-DIAG-01): Refine human-readable semantic diagnostic formatting with severity, errorClass, and length.
-    return "Semantic " + diagnosticSeverityToString(severity) + " at " +
-           location.toString() + ": " + message;
+
+    std::ostringstream oss;
+    oss << "Semantic " << diagnosticSeverityToString(severity);
+    if (!errorClass.empty()) {
+        oss << " [" << errorClass << "]";
+    }
+    oss << " at " << location.toString()
+        << " (len=" << (length > 0 ? length : 1) << "): " << message;
+    return oss.str();
 }
 
 std::string Diagnostic::toStructuredString() const {
-    // TODO(M1-DIAG-01): Implement structured text representation including stage, severity, errorClass, file, line, column, length, and message.
-    return toString();
+    const std::string resolvedClass =
+        errorClass.empty() ? defaultErrorClassForStage(stage) : errorClass;
+    std::ostringstream oss;
+    oss << "[" << diagnosticSeverityToString(severity) << "] "
+        << "[" << diagnosticStageToString(stage) << ": " << resolvedClass << "] "
+        << location.toString()
+        << " (len=" << (length > 0 ? length : 1) << "): " << message;
+    return oss.str();
 }
 
 std::string Diagnostic::toJson() const {
-    // TODO(M1-DIAG-01): Implement proper JSON escaping and serialize all required Phase 2 diagnostic fields
-    // ("phase", "errorClass", "severity", "message", "file", "line", "column", "length").
+    const std::string resolvedClass =
+        errorClass.empty() ? defaultErrorClassForStage(stage) : errorClass;
+    const std::size_t safeLength = length > 0 ? length : 1;
+
     std::ostringstream oss;
-    oss << "{\"severity\":\"" << diagnosticSeverityToString(severity) << "\"}";
+    oss << "{"
+        << "\"phase\":\"" << escapeJsonString(diagnosticStageToString(stage)) << "\","
+        << "\"errorClass\":\"" << escapeJsonString(resolvedClass) << "\","
+        << "\"severity\":\"" << escapeJsonString(diagnosticSeverityToString(severity)) << "\","
+        << "\"message\":\"" << escapeJsonString(message) << "\","
+        << "\"file\":\"" << escapeJsonString(location.filename) << "\","
+        << "\"line\":" << location.line << ","
+        << "\"column\":" << location.column << ","
+        << "\"length\":" << safeLength
+        << "}";
     return oss.str();
 }
 
 std::string formatDiagnosticsJson(const std::vector<Diagnostic>& diagnostics) {
-    // TODO(M1-DIAG-01): Serialize diagnostics vector into a complete machine-readable JSON array.
     std::ostringstream oss;
     oss << "[";
     for (std::size_t i = 0; i < diagnostics.size(); ++i) {

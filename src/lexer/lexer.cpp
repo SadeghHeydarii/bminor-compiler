@@ -101,9 +101,15 @@ SourceLocation Lexer::currentLocation() const {
 
 void Lexer::recordError(std::vector<Diagnostic>& diagnostics,
                         const SourceLocation& loc,
+                        const std::string& errorClass,
+                        std::size_t length,
                         const std::string& message) {
-    // TODO(M1-DIAG-02): Record exact token/error span length and Phase 2 errorClass on all lexical diagnostics.
-    diagnostics.push_back(Diagnostic{DiagnosticStage::Lexical, loc, message});
+    diagnostics.emplace_back(DiagnosticStage::Lexical,
+                             loc,
+                             message,
+                             DiagnosticSeverity::Error,
+                             errorClass,
+                             length > 0 ? length : 1);
 }
 
 LexResult Lexer::tokenize() {
@@ -173,7 +179,8 @@ Token Lexer::scanIdentifierOrKeyword(std::vector<Diagnostic>& diagnostics) {
     std::string lexeme = source_.substr(startPos, len);
 
     if (len > kMaxIdentifierLength) {
-        recordError(diagnostics, startLoc, "Identifier exceeds maximum length of 256 characters");
+        recordError(diagnostics, startLoc, "Identifier length exceeded", len,
+                    "Identifier exceeds maximum length of 256 characters");
         return Token{TokenType::INVALID, std::move(lexeme), startLoc, startPos, len};
     }
 
@@ -226,11 +233,13 @@ Token Lexer::scanString(std::vector<Diagnostic>& diagnostics) {
     std::string lexeme = source_.substr(startPos, len);
 
     if (!terminated) {
-        recordError(diagnostics, startLoc, "Unterminated string literal");
+        recordError(diagnostics, startLoc, "Unterminated string literal", len,
+                    "Unterminated string literal");
         return Token{TokenType::INVALID, std::move(lexeme), startLoc, startPos, len};
     }
     if (decodedLen > kMaxStringLength) {
-        recordError(diagnostics, startLoc, "String literal exceeds maximum length of 256 characters");
+        recordError(diagnostics, startLoc, "String length exceeded", len,
+                    "String literal exceeds maximum length of 256 characters");
         return Token{TokenType::INVALID, std::move(lexeme), startLoc, startPos, len};
     }
     return Token{TokenType::STRING_LITERAL, std::move(lexeme), startLoc, startPos, len};
@@ -243,14 +252,16 @@ Token Lexer::scanChar(std::vector<Diagnostic>& diagnostics) {
 
     if (isAtEnd() || peek() == '\n' || peek() == '\r') {
         const std::size_t len = pos_ - startPos;
-        recordError(diagnostics, startLoc, "Unterminated character literal");
+        recordError(diagnostics, startLoc, "Malformed character literal", len,
+                    "Unterminated character literal");
         return Token{TokenType::INVALID, source_.substr(startPos, len), startLoc, startPos, len};
     }
 
     if (peek() == '\'') {
         advance();
         const std::size_t len = pos_ - startPos;
-        recordError(diagnostics, startLoc, "Empty character literal");
+        recordError(diagnostics, startLoc, "Malformed character literal", len,
+                    "Empty character literal");
         return Token{TokenType::INVALID, source_.substr(startPos, len), startLoc, startPos, len};
     }
 
@@ -259,7 +270,8 @@ Token Lexer::scanChar(std::vector<Diagnostic>& diagnostics) {
         advance();
         if (isAtEnd() || peek() == '\n' || peek() == '\r') {
             const std::size_t len = pos_ - startPos;
-            recordError(diagnostics, startLoc, "Unterminated character literal");
+            recordError(diagnostics, startLoc, "Malformed character literal", len,
+                        "Unterminated character literal");
             return Token{TokenType::INVALID, source_.substr(startPos, len), startLoc, startPos, len};
         }
         advance();
@@ -290,6 +302,8 @@ Token Lexer::scanChar(std::vector<Diagnostic>& diagnostics) {
     const std::size_t len = pos_ - startPos;
     recordError(diagnostics,
                 startLoc,
+                "Malformed character literal",
+                len,
                 closed ? "Character literal must contain a single character"
                        : "Unterminated character literal");
     return Token{TokenType::INVALID, source_.substr(startPos, len), startLoc, startPos, len};
@@ -327,7 +341,8 @@ Token Lexer::scanBlockComment(std::vector<Diagnostic>& diagnostics) {
     const std::size_t len = pos_ - startPos;
     std::string lexeme = source_.substr(startPos, len);
     if (!closed) {
-        recordError(diagnostics, startLoc, "Unterminated block comment");
+        recordError(diagnostics, startLoc, "Unterminated block comment", len,
+                    "Unterminated block comment");
         return Token{TokenType::INVALID, std::move(lexeme), startLoc, startPos, len};
     }
     return Token{TokenType::COMMENT_BLOCK, std::move(lexeme), startLoc, startPos, len};
@@ -379,16 +394,19 @@ Token Lexer::scanOperatorOrInvalid(std::vector<Diagnostic>& diagnostics) {
             if (peek() == '&') {
                 return makeTwoChar(TokenType::OP_AND);
             }
-            recordError(diagnostics, startLoc, "Unexpected character '&' (did you mean '&&'?)");
+            recordError(diagnostics, startLoc, "Unrecognized character", 1,
+                        "Unexpected character '&' (did you mean '&&'?)");
             return Token{TokenType::INVALID, "&", startLoc, startPos, 1};
         case '|':
             if (peek() == '|') {
                 return makeTwoChar(TokenType::OP_OR);
             }
-            recordError(diagnostics, startLoc, "Unexpected character '|' (did you mean '||'?)");
+            recordError(diagnostics, startLoc, "Unrecognized character", 1,
+                        "Unexpected character '|' (did you mean '||'?)");
             return Token{TokenType::INVALID, "|", startLoc, startPos, 1};
         default:
-            recordError(diagnostics, startLoc, std::string("Unexpected character '") + c + "'");
+            recordError(diagnostics, startLoc, "Unrecognized character", 1,
+                        std::string("Unexpected character '") + c + "'");
             return Token{TokenType::INVALID, std::string(1, c), startLoc, startPos, 1};
     }
 }

@@ -41,7 +41,7 @@ public:
     ASTNode(const ASTNode&) = delete;
     ASTNode& operator=(const ASTNode&) = delete;
 
-    // TODO(M1-AST-01): Populate endLocation and spanLength across AST builders in Parser.
+    // Populated by Parser to delimit the full [location, endLocation] source span of each AST node.
     void setSpan(SourceLocation endLoc, std::size_t len = 1) const {
         endLocation = std::move(endLoc);
         spanLength = len > 0 ? len : 1;

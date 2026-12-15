@@ -45,7 +45,10 @@ private:
     const Token& advance();
 
     // Error reporting and panic-mode synchronization
-    void reportError(const SourceLocation& loc, const std::string& message);
+    void reportError(const SourceLocation& loc,
+                     const std::string& message,
+                     const std::string& errorClass = "Unexpected token",
+                     std::size_t length = 1);
     bool expect(TokenType expected, const std::string& expectedDesc);
     bool expectClosingParenBeforeBlockOrStmt();
     bool expectStmtEnd();
@@ -54,6 +57,7 @@ private:
     void syncUntilClosingParenOrStmt();
     bool isStmtSyncPoint() const;
     static std::string describeGotToken(const Token& token);
+    static void assignNodeSpan(ASTNode& node, const SourceLocation& startLoc, const Token& endTok);
 
     // Grammar rules: declarations & types
     std::unique_ptr<DeclNode> parseDeclaration();
