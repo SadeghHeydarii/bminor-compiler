@@ -2,6 +2,7 @@
 #include "lexer/lexer.hpp"
 #include "parser/parser.hpp"
 #include "semantic/name_resolver.hpp"
+#include "semantic/semantic_analyzer.hpp"
 #include "semantic/semantic_model.hpp"
 
 #include <cassert>
@@ -298,6 +299,58 @@ void testInvalidFixtureEndToEnd() {
     assert(okSym != nullptr && okSym->is_initialized && okSym->is_used);
 }
 
+void testSemanticAnalyzerFacade() {
+    SemanticAnalyzer analyzer;
+
+    // 1. Null AST safety with sorted prior diagnostics
+    std::vector<Diagnostic> priorNull;
+    priorNull.emplace_back(DiagnosticStage::Syntactic, SourceLocation{"null.bm", 4, 2},
+                           "syntax", DiagnosticSeverity::Error, "Unexpected token", 1);
+    priorNull.emplace_back(DiagnosticStage::Lexical, SourceLocation{"null.bm", 1, 5},
+                           "lex", DiagnosticSeverity::Error, "Unrecognized character", 1);
+    const SemanticResult nullRes = analyzer.analyze(nullptr, "null.bm", priorNull);
+    assert(nullRes.hasErrors());
+    assert(nullRes.allDiagnostics.size() == 2);
+    assert(nullRes.allDiagnostics[0].location.line == 1);
+    assert(nullRes.allDiagnostics[1].location.line == 4);
+
+    // 2. Integrated Lexer + Parser + SemanticAnalyzer sorting & warning-only pass exit
+    const std::string warnOnlySrc =
+        "main: function integer () = {\n"
+        "    unusedVal: integer = 5;\n"
+        "    return 0;\n"
+        "}\n";
+    Lexer lexWarn(warnOnlySrc, "warn_only.bm");
+    LexResult lexWarnRes = lexWarn.tokenize();
+    Parser parseWarn(lexWarnRes.parserTokens, "warn_only.bm");
+    ParseResult parseWarnRes = parseWarn.parse();
+    const SemanticResult warnRes = analyzer.analyze(parseWarnRes.program.get(), "warn_only.bm", {});
+    assert(!warnRes.hasErrors());
+    assert(warnRes.allDiagnostics.size() == 1);
+    assert(warnRes.allDiagnostics[0].errorClass == "Unused variable");
+
+    // 3. Multi-stage diagnostics merged & sorted cleanly by (line, column)
+    const std::string mixedSrc =
+        "main: function integer () = {\n"
+        "    unusedBeforeErr: integer = 1;\n"
+        "    return missingName;\n"
+        "}\n";
+    Lexer lexMix(mixedSrc, "mixed.bm");
+    LexResult lexMixRes = lexMix.tokenize();
+    Parser parseMix(lexMixRes.parserTokens, "mixed.bm");
+    ParseResult parseMixRes = parseMix.parse();
+    std::vector<Diagnostic> mockPrior;
+    mockPrior.emplace_back(DiagnosticStage::Syntactic, SourceLocation{"mixed.bm", 2, 1},
+                           "synthetic prior note", DiagnosticSeverity::Warning, "Unexpected token", 1);
+    const SemanticResult mixRes = analyzer.analyze(parseMixRes.program.get(), "mixed.bm", mockPrior);
+    assert(mixRes.hasErrors());
+    assert(mixRes.allDiagnostics.size() == 3);
+    // Line 2 col 1 (Syntactic warning) -> Line 2 col 5 (Unused variable Info) -> Line 3 col 12 (Undefined symbol Error)
+    assert(mixRes.allDiagnostics[0].location.line == 2 && mixRes.allDiagnostics[0].location.column == 1);
+    assert(mixRes.allDiagnostics[1].location.line == 2 && mixRes.allDiagnostics[1].errorClass == "Unused variable");
+    assert(mixRes.allDiagnostics[2].location.line == 3 && mixRes.allDiagnostics[2].errorClass == "Undefined symbol");
+}
+
 } // namespace
 
 int main() {
@@ -306,6 +359,7 @@ int main() {
     testUndefinedDuplicateAndPrototypeMismatches();
     testInitializationAndUsageDataflow();
     testInvalidFixtureEndToEnd();
+    testSemanticAnalyzerFacade();
 
     std::cout << "All NameResolver unit tests passed successfully.\n";
     return 0;
