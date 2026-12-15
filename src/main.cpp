@@ -67,6 +67,149 @@ void printDiagnostics(const std::vector<bminor::Diagnostic>& diagnostics) {
     }
 }
 
+std::string escapeCliJson(const std::string& input) {
+    static const char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (const unsigned char ch : input) {
+        switch (ch) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    out += "\\u00";
+                    out.push_back(kHex[(ch >> 4) & 0x0F]);
+                    out.push_back(kHex[ch & 0x0F]);
+                } else {
+                    out.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::string scopeKindToJsonString(bminor::ScopeKind kind) {
+    switch (kind) {
+        case bminor::ScopeKind::Global:   return "Global";
+        case bminor::ScopeKind::Function: return "Function";
+        case bminor::ScopeKind::Block:    return "Block";
+    }
+    return "Block";
+}
+
+void appendLocationJson(const bminor::SourceLocation& loc, std::ostringstream& oss) {
+    oss << "{\"file\":\"" << escapeCliJson(loc.filename)
+        << "\",\"line\":" << loc.line
+        << ",\"column\":" << loc.column << "}";
+}
+
+void appendScopeNodeJson(const bminor::ScopeNode& scope, std::ostringstream& oss) {
+    oss << "{"
+        << "\"id\":" << scope.id << ","
+        << "\"kind\":\"" << scopeKindToJsonString(scope.kind) << "\","
+        << "\"label\":\"" << escapeCliJson(scope.label) << "\","
+        << "\"range\":{\"start\":{\"line\":" << scope.startLocation.line
+        << ",\"column\":" << scope.startLocation.column
+        << "},\"end\":{\"line\":" << scope.endLocation.line
+        << ",\"column\":" << scope.endLocation.column << "}},"
+        << "\"symbols\":[";
+
+    bool firstSymbol = true;
+    for (const auto& name : scope.insertionOrder) {
+        const auto it = scope.symbols.find(name);
+        if (it == scope.symbols.end() || !it->second) {
+            continue;
+        }
+        if (!firstSymbol) {
+            oss << ",";
+        }
+        firstSymbol = false;
+
+        const bminor::SymbolEntry& entry = *it->second;
+        const std::string typeStr =
+            entry.signature.has_value()
+                ? entry.signature->toString()
+                : (entry.type ? entry.type->toString() : "<error>");
+
+        oss << "{"
+            << "\"name\":\"" << escapeCliJson(entry.name) << "\","
+            << "\"kind\":\"" << bminor::symbolKindToString(entry.kind) << "\","
+            << "\"type\":\"" << escapeCliJson(typeStr) << "\","
+            << "\"definition_loc\":";
+        appendLocationJson(entry.definition_loc, oss);
+        oss << ",\"definition_length\":" << entry.definition_length
+            << ",\"is_initialized\":" << (entry.is_initialized ? "true" : "false")
+            << ",\"is_used\":" << (entry.is_used ? "true" : "false");
+
+        if (entry.signature.has_value()) {
+            oss << ",\"signature\":\"" << escapeCliJson(entry.signature->toString()) << "\"";
+        } else {
+            oss << ",\"signature\":null";
+        }
+
+        if (entry.prototype_loc.has_value()) {
+            oss << ",\"prototype_loc\":";
+            appendLocationJson(*entry.prototype_loc, oss);
+        } else {
+            oss << ",\"prototype_loc\":null";
+        }
+
+        oss << ",\"references\":[";
+        for (std::size_t i = 0; i < entry.references.size(); ++i) {
+            if (i > 0) {
+                oss << ",";
+            }
+            appendLocationJson(entry.references[i], oss);
+        }
+        oss << "]}";
+    }
+
+    oss << "],\"children\":[";
+    bool firstChild = true;
+    for (const auto& child : scope.children) {
+        if (!child) {
+            continue;
+        }
+        if (!firstChild) {
+            oss << ",";
+        }
+        firstChild = false;
+        appendScopeNodeJson(*child, oss);
+    }
+    oss << "]}";
+}
+
+std::string formatSymbolTableJson(const bminor::SymbolTable* symtab) {
+    if (symtab == nullptr || symtab->globalScope() == nullptr) {
+        return "null";
+    }
+    std::ostringstream oss;
+    appendScopeNodeJson(*symtab->globalScope(), oss);
+    return oss.str();
+}
+
+void printSemanticSummary(const std::vector<bminor::Diagnostic>& diagnostics) {
+    std::size_t errors = 0;
+    std::size_t warnings = 0;
+    std::size_t infos = 0;
+    for (const auto& diag : diagnostics) {
+        switch (diag.severity) {
+            case bminor::DiagnosticSeverity::Error:   ++errors; break;
+            case bminor::DiagnosticSeverity::Warning: ++warnings; break;
+            case bminor::DiagnosticSeverity::Info:    ++infos; break;
+        }
+    }
+    std::cout << "Semantic check: " << errors << " error(s), "
+              << warnings << " warning(s), "
+              << infos << " info(s).\n";
+}
+
 bool parseCursorArg(const std::string& arg, std::size_t& lineOut, std::size_t& colOut) {
     // TODO(M3-CLI-01): Parse and validate 1-based "<line>:<col>" cursor position cleanly.
     const std::size_t sep = arg.find(':');
@@ -190,20 +333,30 @@ int main(int argc, char* argv[]) {
                           parseResult.diagnostics.end());
 
     if (mode == CliMode::Check || mode == CliMode::SymbolTable) {
-        // TODO(M1-FACADE-01): Complete --check / --symtab / --json semantic CLI reporting.
         bminor::SemanticAnalyzer analyzer;
         const bminor::SemanticResult semRes = analyzer.analyze(
             parseResult.program.get(), filePath, allDiagnostics);
 
-        if (mode == CliMode::SymbolTable && semRes.model.symbolTable) {
-            std::cout << semRes.model.symbolTable->dump();
-        }
-        if (jsonOutput) {
-            std::cout << bminor::formatDiagnosticsJson(semRes.allDiagnostics) << '\n';
+        if (mode == CliMode::SymbolTable) {
+            if (jsonOutput) {
+                std::cout << "{\"symbolTable\":" << formatSymbolTableJson(semRes.model.symbolTable.get())
+                          << ",\"diagnostics\":" << bminor::formatDiagnosticsJson(semRes.allDiagnostics)
+                          << "}\n";
+            } else {
+                if (semRes.model.symbolTable) {
+                    std::cout << semRes.model.symbolTable->dump();
+                }
+                printDiagnostics(semRes.allDiagnostics);
+            }
         } else {
-            printDiagnostics(semRes.allDiagnostics);
-            if (mode == CliMode::Check && parseResult.program) {
-                std::cout << bminor::dumpAst(*parseResult.program);
+            if (jsonOutput) {
+                std::cout << bminor::formatDiagnosticsJson(semRes.allDiagnostics) << '\n';
+            } else {
+                printDiagnostics(semRes.allDiagnostics);
+                if (parseResult.program) {
+                    std::cout << bminor::dumpAst(*parseResult.program);
+                }
+                printSemanticSummary(semRes.allDiagnostics);
             }
         }
         return semRes.hasErrors() ? 1 : 0;

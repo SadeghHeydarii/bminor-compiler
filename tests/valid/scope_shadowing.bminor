@@ -1,2 +1,31 @@
-// TODO(M1-TEST-03): Add valid B-Minor program demonstrating nested lexical scopes and shadowing
-// (matching Page 5 Example 3: global x, function-scope x, nested if-block lookup).
+x: integer = 10;
+
+compute: function integer (step: integer) = {
+    x: integer = 20;
+    total: integer = step;
+    i: integer;
+
+    if (x > 0) {
+        x: integer = 30;
+        total = total + x;
+    } else {
+        total = total + x;
+    }
+
+    for (i = 0; i < 3; i++) {
+        delta: integer = i + 1;
+        total = total + delta;
+    }
+
+    {
+        nested: integer = total + x;
+        total = nested;
+    }
+
+    return total;
+}
+
+main: function integer () = {
+    print x;
+    return compute(5);
+}
