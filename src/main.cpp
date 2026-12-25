@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -210,26 +211,46 @@ void printSemanticSummary(const std::vector<bminor::Diagnostic>& diagnostics) {
               << infos << " info(s).\n";
 }
 
+bool parsePositiveSize(const std::string& text, std::size_t& out) {
+    if (text.empty()) {
+        return false;
+    }
+    std::size_t value = 0;
+    const std::size_t maxVal = std::numeric_limits<std::size_t>::max();
+    for (const unsigned char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        const std::size_t digit = static_cast<std::size_t>(ch - '0');
+        if (value > (maxVal - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+    if (value == 0) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
 bool parseCursorArg(const std::string& arg, std::size_t& lineOut, std::size_t& colOut) {
-    // TODO(M3-CLI-01): Parse and validate 1-based "<line>:<col>" cursor position cleanly.
     const std::size_t sep = arg.find(':');
     if (sep == std::string::npos || sep == 0 || sep + 1 >= arg.size()) {
         return false;
     }
-    try {
-        std::size_t pos1 = 0;
-        std::size_t pos2 = 0;
-        const unsigned long l = std::stoul(arg.substr(0, sep), &pos1);
-        const unsigned long c = std::stoul(arg.substr(sep + 1), &pos2);
-        if (pos1 != sep || pos2 != (arg.size() - sep - 1) || l == 0 || c == 0) {
-            return false;
-        }
-        lineOut = static_cast<std::size_t>(l);
-        colOut = static_cast<std::size_t>(c);
-        return true;
-    } catch (...) {
+    if (arg.find(':', sep + 1) != std::string::npos) {
         return false;
     }
+    std::size_t line = 0;
+    std::size_t col = 0;
+    if (!parsePositiveSize(arg.substr(0, sep), line) ||
+        !parsePositiveSize(arg.substr(sep + 1), col)) {
+        return false;
+    }
+    lineOut = line;
+    colOut = col;
+    return true;
 }
 
 } // namespace
@@ -264,13 +285,21 @@ int main(int argc, char* argv[]) {
             mode = CliMode::Check;
         } else if (arg == "--symtab") {
             mode = CliMode::SymbolTable;
-        } else if (arg == "--complete" && i + 1 < argc) {
+        } else if (arg == "--complete") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing cursor position for --complete (expected <line>:<col>).\n";
+                return 1;
+            }
             mode = CliMode::Complete;
             if (!parseCursorArg(argv[++i], cursorLine, cursorCol)) {
                 std::cerr << "Error: invalid cursor position (expected <line>:<col>).\n";
                 return 1;
             }
-        } else if (arg == "--hover" && i + 1 < argc) {
+        } else if (arg == "--hover") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing cursor position for --hover (expected <line>:<col>).\n";
+                return 1;
+            }
             mode = CliMode::Hover;
             if (!parseCursorArg(argv[++i], cursorLine, cursorCol)) {
                 std::cerr << "Error: invalid cursor position (expected <line>:<col>).\n";
@@ -278,7 +307,11 @@ int main(int argc, char* argv[]) {
             }
         } else if (arg == "--json") {
             jsonOutput = true;
-        } else if (arg == "-o" && i + 1 < argc) {
+        } else if (arg == "-o") {
+            if (i + 1 >= argc) {
+                std::cerr << "Error: missing output file path for -o.\n";
+                return 1;
+            }
             outputPath = argv[++i];
         } else if (!arg.empty() && arg[0] == '-') {
             std::cerr << "Error: unknown option '" << arg << "'\n";
@@ -363,7 +396,7 @@ int main(int argc, char* argv[]) {
     }
 
     if (mode == CliMode::Complete || mode == CliMode::Hover) {
-        // TODO(M3-CLI-01): Wire --complete and --hover with partial-AST recovery and JSON/text output.
+        // Proceed even when lexical/syntactic diagnostics are present so incomplete code still gets IntelliSense.
         bminor::SemanticAnalyzer analyzer;
         const bminor::SemanticResult semRes = analyzer.analyze(
             parseResult.program.get(), filePath, allDiagnostics);

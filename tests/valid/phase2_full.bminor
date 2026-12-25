@@ -1,2 +1,41 @@
-// TODO(M3-TEST-02): Add full valid B-Minor program exercising Symbol Table, Name Resolution,
-// Strict Type Checking, IntelliSense Completion/Hover, and Phase 1 Highlighting end-to-end.
+// Full valid B-Minor program exercising Symbol Table, Name Resolution,
+// Type Compatibility, IntelliSense Completion/Hover, and Phase 1 Highlighting.
+scaleFactor: integer = 2;
+
+computeSum: function integer (left: integer, right: integer);
+computeSum: function integer (left: integer, right: integer) = {
+    result: integer = (left + right) * scaleFactor;
+    return result;
+}
+
+formatReport: function string (label: string, total: integer, ok: boolean) = {
+    if (ok && total > 0) {
+        print label, ": ", total, "\n";
+    } else {
+        print label, ": none\n";
+    }
+    return label;
+}
+
+sumArray: function integer (values: array [] integer, len: integer) = {
+    acc: integer = 0;
+    i: integer = 0;
+    for (i = 0; i < len; i++) {
+        acc = acc + values[i];
+    }
+    return acc;
+}
+
+main: function integer () = {
+    nums: array [4] integer = {1, 2, 3, 4};
+    marker: char = '!';
+    total: integer = sumArray(nums, 4);
+    scaled: integer = computeSum(total, scaleFactor);
+    msg: string = formatReport("sum", scaled, scaled > 0);
+    print msg, marker, "\n";
+    {
+        scaleFactor: integer = 10;
+        print scaleFactor, "\n";
+    }
+    return scaled;
+}
