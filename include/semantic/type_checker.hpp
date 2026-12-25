@@ -50,13 +50,20 @@ public:
 
 private:
     using TypePtr = std::shared_ptr<const SemanticType>;
+    enum class TypeUse { Variable, Parameter, Return };
 
     SemanticModel* model_ = nullptr;
     TypePtr currentReturnType_;
+    TypeUse typeUse_ = TypeUse::Return;
+    TypePtr initializerType_;
+    bool globalInitializer_ = false;
 
     void visitIfPresent(const ASTNode* node);
+    void checkDeclaredType(const TypeNode* type, TypeUse use);
     TypePtr checkExpr(const ExprNode* expr);
     void recordType(const ASTNode& node, TypePtr type);
+    void reportError(const ASTNode& node, const std::string& errorClass,
+                     const std::string& message);
     void reportExprError(const ExprNode& node, const std::string& errorClass,
                          const std::string& message);
     bool isLvalue(const ExprNode& expr) const;

@@ -1,6 +1,55 @@
 #include "semantic/type_checker.hpp"
 
+#include <limits>
+#include <vector>
+
 namespace bminor {
+
+namespace {
+
+std::string assignmentMismatch(const SemanticType& expected, const SemanticType& actual) {
+    return "cannot assign '" + actual.toString() + "' to '" + expected.toString() + "'";
+}
+
+bool isIncompleteType(const SemanticType* type) {
+    while (type && type->isArray()) {
+        type = type->elementType.get();
+    }
+    return !type || type->isError();
+}
+
+// A missing list entry (e.g. a trailing comma) already has a parser diagnostic.
+template <typename Node>
+bool hasMissingEntry(const std::vector<std::unique_ptr<Node>>& entries) {
+    for (const auto& entry : entries) {
+        const ASTNode* node = entry.get();
+        if (const auto* init = dynamic_cast<const ExprInitializer*>(node)) {
+            node = init->expression.get();
+        }
+        if (!node || dynamic_cast<const ErrorExpr*>(node)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isGlobalConstant(const ExprNode* expr, const SemanticModel& model) {
+    // Fold each integer subtree once, including arithmetic inside boolean comparisons.
+    const auto type = model.getNodeType(expr);
+    if (type && type->kind == SemanticTypeKind::Integer) {
+        return evaluateConstantIntExpr(expr).has_value();
+    }
+    if (const auto* unary = dynamic_cast<const UnaryExpr*>(expr)) {
+        return isGlobalConstant(unary->operand.get(), model);
+    }
+    if (const auto* binary = dynamic_cast<const BinaryExpr*>(expr)) {
+        return isGlobalConstant(binary->left.get(), model) &&
+               isGlobalConstant(binary->right.get(), model);
+    }
+    return isConstantExpr(expr);
+}
+
+} // namespace
 
 void TypeChecker::check(const ProgramNode& program, SemanticModel& model) {
     model_ = &model;
@@ -15,6 +64,13 @@ void TypeChecker::visitIfPresent(const ASTNode* node) {
     }
 }
 
+void TypeChecker::checkDeclaredType(const TypeNode* type, TypeUse use) {
+    const auto previous = typeUse_;
+    typeUse_ = use;
+    visitIfPresent(type);
+    typeUse_ = previous;
+}
+
 TypeChecker::TypePtr TypeChecker::checkExpr(const ExprNode* expr) {
     if (!expr) {
         return SemanticType::makeError();
@@ -26,16 +82,21 @@ TypeChecker::TypePtr TypeChecker::checkExpr(const ExprNode* expr) {
 }
 
 void TypeChecker::recordType(const ASTNode& node, TypePtr type) {
-    if (!type) {
+    if (isIncompleteType(type.get())) {
         type = SemanticType::makeError();
     }
     model_->setNodeType(&node, type);
     node.setTypeAnnotation(type->toString());
 }
 
+void TypeChecker::reportError(const ASTNode& node, const std::string& errorClass,
+                              const std::string& message) {
+    model_->addSemanticError(node.location, node.spanLength, errorClass, message);
+}
+
 void TypeChecker::reportExprError(const ExprNode& node, const std::string& errorClass,
                                   const std::string& message) {
-    model_->addSemanticError(node.location, node.spanLength, errorClass, message);
+    reportError(node, errorClass, message);
     recordType(node, SemanticType::makeError());
 }
 
@@ -59,21 +120,67 @@ void TypeChecker::visit(const AtomicTypeNode&) {}
 void TypeChecker::visit(const VoidTypeNode&) {}
 
 void TypeChecker::visit(const ArrayTypeNode& node) {
-    // TODO(M2-TYPECHK-07): Validate dimensions for variables and parameters.
-    visitIfPresent(node.size.get());
+    if (!node.size) {
+        if (typeUse_ == TypeUse::Variable) {
+            reportError(node, "Missing array size",
+                        "array variables require a size for each dimension");
+        }
+    } else {
+        const auto type = checkExpr(node.size.get());
+        if (typeUse_ == TypeUse::Parameter) {
+            reportError(*node.size, "Sized array parameter",
+                        "array parameters must use empty brackets");
+        } else if (!type->isError()) {
+            const auto size = evaluateConstantIntExpr(node.size.get());
+            if (type->kind != SemanticTypeKind::Integer || !size || *size <= 0 ||
+                static_cast<unsigned long long>(*size) > std::numeric_limits<std::size_t>::max()) {
+                reportError(*node.size, "Invalid array size",
+                            "array size must be a positive constant integer");
+            }
+        }
+    }
     visitIfPresent(node.elementType.get());
 }
 
 void TypeChecker::visit(const ExprInitializer& node) {
-    // TODO(M2-TYPECHK-07): Check the declared type and global constancy.
-    visitIfPresent(node.expression.get());
+    const auto value = checkExpr(node.expression.get());
+    if (value->isError() || !initializerType_ || initializerType_->isError()) {
+        return;
+    }
+
+    if (initializerType_->isArray()) {
+        reportError(*node.expression, "Type mismatch in assignment",
+                    "expected a brace-enclosed initializer for '" +
+                    initializerType_->toString() + "'");
+    } else if (!initializerType_->equals(*value)) {
+        reportError(*node.expression, "Type mismatch in assignment",
+                    assignmentMismatch(*initializerType_, *value));
+    } else if (globalInitializer_ && !isGlobalConstant(node.expression.get(), *model_)) {
+        reportError(*node.expression, "Non-constant global initializer",
+                    "global initializer must be evaluable at compile time");
+    }
 }
 
 void TypeChecker::visit(const ArrayInitializer& node) {
-    // TODO(M2-TYPECHK-07): Check element types and counts at each dimension.
+    const auto array = initializerType_;
+    if (array && !array->isError()) {
+        if (!array->isArray()) {
+            reportError(node, "Type mismatch in assignment",
+                        "cannot initialize '" + array->toString() + "' with an array initializer");
+        } else if (array->arraySize && *array->arraySize != node.elements.size() &&
+                   !hasMissingEntry(node.elements)) {
+            reportError(node, "Array initializer size mismatch",
+                        "expected " + std::to_string(*array->arraySize) + " element(s), got " +
+                        std::to_string(node.elements.size()));
+        }
+    }
+
+    // Check every child even if the shape is wrong, then restore the enclosing dimension.
+    initializerType_ = array && array->isArray() ? array->elementType : SemanticType::makeError();
     for (const auto& element : node.elements) {
         visitIfPresent(element.get());
     }
+    initializerType_ = array;
 }
 
 void TypeChecker::visit(const IntLiteralExpr& node) {
@@ -104,10 +211,21 @@ void TypeChecker::visit(const IdentifierExpr& node) {
 }
 
 void TypeChecker::visit(const AssignExpr& node) {
-    // TODO(M2-TYPECHK-04): Validate the target and require an exact type match.
     const auto target = checkExpr(node.target.get());
     const auto value = checkExpr(node.value.get());
-    recordType(node, value->isError() ? SemanticType::makeError() : target);
+    if (target->isError() || value->isError()) {
+        recordType(node, SemanticType::makeError());
+    } else if (!isLvalue(*node.target) || !target->isAtomic()) {
+        reportError(*node.target, "Invalid assignment target",
+                    "assignment requires a variable, parameter or array element of atomic type");
+        recordType(node, SemanticType::makeError());
+    } else if (!target->equals(*value)) {
+        reportError(*node.value, "Type mismatch in assignment",
+                    assignmentMismatch(*target, *value));
+        recordType(node, SemanticType::makeError());
+    } else {
+        recordType(node, target);
+    }
 }
 
 void TypeChecker::visit(const BinaryExpr& node) {
@@ -197,23 +315,58 @@ void TypeChecker::visit(const PostfixExpr& node) {
 }
 
 void TypeChecker::visit(const CallExpr& node) {
-    // TODO(M2-TYPECHK-06): Diagnose non-functions, argument counts and incompatible argument types.
     const auto callee = checkExpr(node.callee.get());
-    auto result = callee->isFunction() ? callee->returnType : SemanticType::makeError();
-    for (const auto& arg : node.arguments) {
-        if (checkExpr(arg.get())->isError()) {
-            result = SemanticType::makeError();
+    const auto* id = dynamic_cast<const IdentifierExpr*>(node.callee.get());
+    const std::string name = id ? "function '" + id->name + "'" : "function";
+    bool valid = callee->isFunction();
+    if (!valid && !callee->isError()) {
+        reportError(*node.callee, "Call on non-function",
+                    "cannot call a value of type '" + callee->toString() + "'");
+    } else if (valid && node.arguments.size() != callee->paramTypes.size()) {
+        if (!hasMissingEntry(node.arguments)) {
+            reportError(node, "Wrong number of arguments",
+                        name + " expects " + std::to_string(callee->paramTypes.size()) +
+                        " argument(s), got " + std::to_string(node.arguments.size()));
+        }
+        valid = false;
+    }
+
+    // A bad callee or arity must not hide independent errors inside the arguments.
+    for (std::size_t i = 0; i < node.arguments.size(); ++i) {
+        const auto& arg = node.arguments[i];
+        const auto actual = checkExpr(arg.get());
+        if (!callee->isFunction() || i >= callee->paramTypes.size()) {
+            continue;
+        }
+        const auto& expected = callee->paramTypes[i];
+        if (actual->isError() || isIncompleteType(expected.get())) {
+            valid = false;
+        } else if (!SemanticType::isArrayParameterCompatible(*expected, *actual)) {
+            reportError(*arg, "Type mismatch in function call",
+                        "argument " + std::to_string(i + 1) + " of " + name + " expects '" +
+                        expected->toString() + "', got '" + actual->toString() + "'");
+            valid = false;
         }
     }
-    recordType(node, result);
+    recordType(node, valid ? callee->returnType : SemanticType::makeError());
 }
 
 void TypeChecker::visit(const ArrayIndexExpr& node) {
-    // TODO(M2-TYPECHK-05): Diagnose non-arrays and require an integer index.
     const auto array = checkExpr(node.array.get());
     const auto index = checkExpr(node.index.get());
-    const bool hasElement = array->isArray() && !index->isError();
-    recordType(node, hasElement ? array->elementType : SemanticType::makeError());
+    if (array->isError() || index->isError()) {
+        recordType(node, SemanticType::makeError());
+    } else if (!array->isArray()) {
+        reportError(*node.array, "Subscript on non-array",
+                    "cannot index a value of type '" + array->toString() + "'");
+        recordType(node, SemanticType::makeError());
+    } else if (index->kind != SemanticTypeKind::Integer) {
+        reportError(*node.index, "Invalid array index type",
+                    "array index must be of type 'integer', got '" + index->toString() + "'");
+        recordType(node, SemanticType::makeError());
+    } else {
+        recordType(node, array->elementType);
+    }
 }
 
 void TypeChecker::visit(const ErrorExpr& node) {
@@ -224,22 +377,28 @@ void TypeChecker::visit(const ParamNode& node) {
     // Prototype parameters have a declared type but no local symbol.
     const auto* symbol = model_->getSymbol(&node);
     recordType(node, symbol ? symbol->type : buildSemanticTypeFromAst(node.type.get()));
-    visitIfPresent(node.type.get());
+    checkDeclaredType(node.type.get(), TypeUse::Parameter);
 }
 
 void TypeChecker::visit(const VarDecl& node) {
-    // TODO(M2-TYPECHK-07): Validate array dimensions and initializers in declaration context.
     const auto* symbol = model_->getSymbol(&node);
-    recordType(node, symbol ? symbol->type : buildSemanticTypeFromAst(node.type.get()));
-    visitIfPresent(node.type.get());
-    visitIfPresent(node.initializer.get());
+    const auto type = symbol ? symbol->type : buildSemanticTypeFromAst(node.type.get());
+    recordType(node, type);
+    checkDeclaredType(node.type.get(), TypeUse::Variable);
+    if (node.initializer) {
+        initializerType_ = model_->getNodeType(&node);
+        globalInitializer_ = node.isGlobal;
+        node.initializer->accept(*this);
+        initializerType_.reset();
+        globalInitializer_ = false;
+    }
 }
 
 void TypeChecker::visit(const FuncDecl& node) {
     // TODO(M2-TYPECHK-08): Track the enclosing return type while checking the body.
     const auto* symbol = model_->getSymbol(&node);
     recordType(node, symbol ? symbol->type : SemanticType::makeError());
-    visitIfPresent(node.returnType.get());
+    checkDeclaredType(node.returnType.get(), TypeUse::Return);
     for (const auto& param : node.params) {
         visitIfPresent(param.get());
     }
