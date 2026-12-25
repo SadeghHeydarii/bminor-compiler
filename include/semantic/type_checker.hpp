@@ -6,6 +6,7 @@
 #include "semantic/semantic_type.hpp"
 
 #include <memory>
+#include <string>
 
 namespace bminor {
 
@@ -48,13 +49,17 @@ public:
     void visit(const ErrorStmt& node) override;
 
 private:
-    SemanticModel* model_ = nullptr;
-    std::shared_ptr<const SemanticType> lastExprType_;
-    std::shared_ptr<const SemanticType> currentReturnType_;
+    using TypePtr = std::shared_ptr<const SemanticType>;
 
-    std::shared_ptr<const SemanticType> checkExpr(const ExprNode* expr);
-    std::shared_ptr<const SemanticType> recordExprType(const ExprNode& node,
-                                                       std::shared_ptr<const SemanticType> type);
+    SemanticModel* model_ = nullptr;
+    TypePtr currentReturnType_;
+
+    void visitIfPresent(const ASTNode* node);
+    TypePtr checkExpr(const ExprNode* expr);
+    void recordType(const ASTNode& node, TypePtr type);
+    void reportExprError(const ExprNode& node, const std::string& errorClass,
+                         const std::string& message);
+    bool isLvalue(const ExprNode& expr) const;
 };
 
 } // namespace bminor
