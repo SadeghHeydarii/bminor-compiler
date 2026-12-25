@@ -395,14 +395,19 @@ void TypeChecker::visit(const VarDecl& node) {
 }
 
 void TypeChecker::visit(const FuncDecl& node) {
-    // TODO(M2-TYPECHK-08): Track the enclosing return type while checking the body.
     const auto* symbol = model_->getSymbol(&node);
     recordType(node, symbol ? symbol->type : SemanticType::makeError());
     checkDeclaredType(node.returnType.get(), TypeUse::Return);
     for (const auto& param : node.params) {
         visitIfPresent(param.get());
     }
-    visitIfPresent(node.body.get());
+    if (node.body) {
+        const auto previous = currentReturnType_;
+        // Use this definition's return type even if an earlier prototype conflicts.
+        currentReturnType_ = buildSemanticTypeFromAst(node.returnType.get());
+        node.body->accept(*this);
+        currentReturnType_ = previous;
+    }
 }
 
 void TypeChecker::visit(const BlockStmt& node) {
@@ -411,30 +416,62 @@ void TypeChecker::visit(const BlockStmt& node) {
     }
 }
 
+void TypeChecker::checkCondition(const ExprNode* condition) {
+    if (!condition) {
+        return; // The middle clause of a for loop is optional.
+    }
+    const auto type = checkExpr(condition);
+    if (!type->isError() && type->kind != SemanticTypeKind::Boolean) {
+        reportError(*condition, "Condition must be boolean",
+                    "expected 'boolean' condition, got '" + type->toString() + "'");
+    }
+}
+
 void TypeChecker::visit(const IfStmt& node) {
-    // TODO(M2-TYPECHK-08): Require a boolean condition.
-    visitIfPresent(node.condition.get());
+    checkCondition(node.condition.get());
     visitIfPresent(node.thenBranch.get());
     visitIfPresent(node.elseBranch.get());
 }
 
 void TypeChecker::visit(const ForStmt& node) {
-    // TODO(M2-TYPECHK-08): Require a boolean condition when present.
     visitIfPresent(node.init.get());
-    visitIfPresent(node.condition.get());
+    checkCondition(node.condition.get());
     visitIfPresent(node.update.get());
     visitIfPresent(node.body.get());
 }
 
 void TypeChecker::visit(const ReturnStmt& node) {
-    // TODO(M2-TYPECHK-08): Match the returned value to the enclosing function.
-    visitIfPresent(node.value.get());
+    if (isIncompleteType(currentReturnType_.get())) {
+        visitIfPresent(node.value.get());
+        return;
+    }
+    if (!node.value) {
+        if (!currentReturnType_->isVoid()) {
+            reportError(node, "Return type mismatch", "non-void function must return a value");
+        }
+        return;
+    }
+
+    const auto value = checkExpr(node.value.get());
+    if (value->isError()) {
+        return;
+    }
+    if (currentReturnType_->isVoid()) {
+        reportError(*node.value, "Return type mismatch", "void function cannot return a value");
+    } else if (!currentReturnType_->equals(*value)) {
+        reportError(*node.value, "Return type mismatch",
+                    "expected '" + currentReturnType_->toString() + "', got '" +
+                    value->toString() + "'");
+    }
 }
 
 void TypeChecker::visit(const PrintStmt& node) {
-    // TODO(M2-TYPECHK-08): Require printable atomic types.
     for (const auto& expr : node.expressions) {
-        visitIfPresent(expr.get());
+        const auto type = checkExpr(expr.get());
+        if (!type->isError() && !type->isPrintable()) {
+            reportError(*expr, "Invalid print expression type",
+                        "cannot print a value of type '" + type->toString() + "'");
+        }
     }
 }
 

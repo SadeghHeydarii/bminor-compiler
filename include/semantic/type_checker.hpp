@@ -60,6 +60,7 @@ private:
 
     void visitIfPresent(const ASTNode* node);
     void checkDeclaredType(const TypeNode* type, TypeUse use);
+    void checkCondition(const ExprNode* condition);
     TypePtr checkExpr(const ExprNode* expr);
     void recordType(const ASTNode& node, TypePtr type);
     void reportError(const ASTNode& node, const std::string& errorClass,
