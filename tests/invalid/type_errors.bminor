@@ -1,4 +1,19 @@
-// TODO(M2-TEST-02): Add invalid B-Minor fixture covering strict type errors:
-// Type mismatch in assignment, arithmetic/logical/ordering/equality errors,
-// Wrong number of arguments, Type mismatch in function call, invalid array index,
-// Return type mismatch, and non-boolean if/for conditions.
+writechar: function void (c: char);
+values: array [2] integer = {1, true};
+copy: integer = values[0];
+
+bad: function void () = {
+    return 1;
+}
+
+main: function integer () = {
+    x: integer = "hi";
+    x = true;
+    values[false] = 1;
+    writechar(65);
+    writechar('a', 'b');
+    if (1) print x, copy;
+    for (; 'a'; ) print values, bad(), writechar;
+    print true + 1, !2, 7++, 'a' < 'b', 1 && true, values == values;
+    return false;
+}
